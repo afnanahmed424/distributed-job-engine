@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Distributed Job Engine</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 0; background: #f4f6f8; color: #1f2933; }
+  header { background: #14532d; color: white; padding: 18px 24px; }
+  header h1 { margin: 0; font-size: 24px; }
+  header p { margin: 6px 0 0; color: #d9f99d; }
+  main { padding: 20px 24px; max-width: 1100px; margin: 0 auto; }
+  button { background: #14532d; color: white; border: 0; padding: 10px 16px; border-radius: 6px; cursor: pointer; font-size: 15px; }
+  button:hover { background: #166534; }
+  button.secondary { background: #334155; }
+  input, select { width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; margin-top: 5px; }
+  label { display: block; font-size: 14px; margin-top: 10px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 18px; }
+  .card { background: white; border: 1px solid #d7dde3; border-radius: 8px; padding: 14px; }
+  .card h2 { margin: 0 0 10px; font-size: 17px; }
+  .row { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-bottom: 1px solid #edf1f4; }
+  .row:last-child { border-bottom: 0; }
+  .badge { font-size: 12px; font-weight: bold; padding: 3px 8px; border-radius: 20px; background: #e5e7eb; }
+  .ok { background: #dcfce7; color: #14532d; }
+  .dead { background: #fee2e2; color: #7f1d1d; }
+  .warn { background: #fef3c7; color: #713f12; }
+  .events { background: #111827; color: #d1fae5; border-radius: 8px; padding: 14px; min-height: 180px; white-space: pre-wrap; font-family: Consolas, monospace; font-size: 13px; }
+  .muted { color: #64748b; }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+  .step-list { margin-top: 10px; font-size: 14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Distributed Job Engine</h1>
+  <p>Create a workflow, run it on workers, and watch recovery events</p>
+</header>
+<main>
+  <section class="card">
+    <h2>Create Workflow</h2>
+    <label>Workflow name
+      <input id="workflowName" value="Report Pipeline">
+    </label>
+    <div class="grid">
+      <label>Step name
+        <input id="stepName" value="FetchData">
+      </label>
+      <label>Task type
+        <select id="taskType">
+          <option value="fetch">fetch</option>
+          <option value="transform">transform</option>
+          <option value="report">report</option>
+          <option value="alert">alert</option>
+          <option value="flaky">flaky</option>
+          <option value="broken">broken</option>
+        </select>
+      </label>
+      <label>Depends on
+        <input id="dependsOn" placeholder="FetchData">
+      </label>
+      <label>Max retries
+        <input id="maxRetries" type="number" value="2" min="0" max="5">
+      </label>
+    </div>
+    <label>
+      <input id="killWorker" type="checkbox" style="width:auto;"> Kill worker during this step
+    </label>
+    <div class="actions">
+      <button id="addStepBtn" class="secondary">Add Step</button>
+      <button id="submitBtn">Submit and Run</button>
+      <button id="demoBtn" class="secondary">Run Demo</button>
+    </div>
+    <div id="stepList" class="step-list muted">No steps added yet</div>
+  </section>
+
+  <p id="status" class="muted">No workflow run yet</p>
+
+  <div class="grid">
+    <section class="card">
+      <h2>Workers</h2>
+      <div id="workers"><p class="muted">No data</p></div>
+    </section>
+    <section class="card">
+      <h2>Workflow Tasks</h2>
+      <div id="tasks"><p class="muted">No data</p></div>
+    </section>
+    <section class="card">
+      <h2>Dead Letter Queue</h2>
+      <div id="dlq"><p class="muted">Empty</p></div>
+    </section>
+  </div>
+
+  <section class="card" style="margin-top:14px;">
+    <h2>Events</h2>
+    <div id="events" class="events">Run a workflow to see events.</div>
+  </section>
+</main>
+<script>
+let steps = [];
+function badgeClass(status) {
+  if (status === "ACTIVE" || status === "COMPLETED") return "badge ok";
+  if (status === "DEAD" || status === "FAILED" || status === "DEAD_LETTER") return "badge dead";
+  return "badge warn";
+}
+function renderRows(el, rows) {
+  el.innerHTML = rows.map(function(row) {
+    return '<div class="row"><span>' + row[0] + '</span><span class="' + badgeClass(row[1]) + '">' + row[1] + '</span></div>';
+  }).join("");
+}
+function renderSteps() {
+  const el = document.getElementById("stepList");
+  if (!steps.length) { el.textContent = "No steps added yet"; return; }
+  el.innerHTML = steps.map(function(s, i) {
+    return (i + 1) + ". " + s.name + " (" + s.task_type + ")" + (s.depends_on.length ? " after " + s.depends_on.join(", ") : "");
+  }).join("<br>");
+}
+function showData(data) {
+  document.getElementById("status").textContent = data.workflow_id + " - " + data.status;
+  renderRows(document.getElementById("workers"), data.workers.map(w => [w.worker_id, w.status]));
+  renderRows(document.getElementById("tasks"), data.tasks.map(t => [t.step + " - " + (t.result || ""), t.status]));
+  document.getElementById("dlq").innerHTML = data.dlq.length ? data.dlq.join("<br>") : '<p class="muted">Empty</p>';
+  document.getElementById("events").textContent = data.events.map(e => e.event + " " + JSON.stringify(e.data)).join("\n");
+}
+function addStep() {
+  const name = document.getElementById("stepName").value.trim();
+  if (!name) return;
+  const deps = document.getElementById("dependsOn").value.split(",").map(x => x.trim()).filter(Boolean);
+  const args = {};
+  if (document.getElementById("killWorker").checked) args.kill_worker = true;
+  steps.push({
+    name: name,
+    task_type: document.getElementById("taskType").value,
+    depends_on: deps,
+    max_retries: Number(document.getElementById("maxRetries").value),
+    retry_policy: "exponential",
+    args: args
+  });
+  document.getElementById("dependsOn").value = name;
+  document.getElementById("stepName").value = "";
+  document.getElementById("killWorker").checked = false;
+  renderSteps();
+}
+async function submitWorkflow() {
+  if (!steps.length) addStep();
+  const payload = { name: document.getElementById("workflowName").value.trim() || "Workflow", steps: steps };
+  document.getElementById("status").textContent = "Submitting...";
+  let res = await fetch("/workflows", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  let data = await res.json();
+  if (!res.ok) { document.getElementById("status").textContent = data.detail || "Submit failed"; return; }
+  res = await fetch("/workflows/" + data.workflow_id + "/run", { method: "POST" });
+  data = await res.json();
+  showData(data);
+}
+async function runDemo() {
+  const res = await fetch("/demo/run", { method: "POST" });
+  showData(await res.json());
+}
+document.getElementById("addStepBtn").addEventListener("click", addStep);
+document.getElementById("submitBtn").addEventListener("click", submitWorkflow);
+document.getElementById("demoBtn").addEventListener("click", runDemo);
+</script>
+</body>
+</html>
