@@ -97,6 +97,11 @@
 </main>
 <script>
 let steps = [];
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, function(ch) {
+    return {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[ch];
+  });
+}
 function badgeClass(status) {
   if (status === "ACTIVE" || status === "COMPLETED") return "badge ok";
   if (status === "DEAD" || status === "FAILED" || status === "DEAD_LETTER") return "badge dead";
@@ -104,21 +109,21 @@ function badgeClass(status) {
 }
 function renderRows(el, rows) {
   el.innerHTML = rows.map(function(row) {
-    return '<div class="row"><span>' + row[0] + '</span><span class="' + badgeClass(row[1]) + '">' + row[1] + '</span></div>';
+    return '<div class="row"><span>' + escapeHtml(row[0]) + '</span><span class="' + badgeClass(row[1]) + '">' + escapeHtml(row[1]) + '</span></div>';
   }).join("");
 }
 function renderSteps() {
   const el = document.getElementById("stepList");
   if (!steps.length) { el.textContent = "No steps added yet"; return; }
   el.innerHTML = steps.map(function(s, i) {
-    return (i + 1) + ". " + s.name + " (" + s.task_type + ")" + (s.depends_on.length ? " after " + s.depends_on.join(", ") : "");
+    return (i + 1) + ". " + escapeHtml(s.name) + " (" + escapeHtml(s.task_type) + ")" + (s.depends_on.length ? " after " + escapeHtml(s.depends_on.join(", ")) : "");
   }).join("<br>");
 }
 function showData(data) {
   document.getElementById("status").textContent = data.workflow_id + " - " + data.status;
   renderRows(document.getElementById("workers"), data.workers.map(w => [w.worker_id, w.status]));
   renderRows(document.getElementById("tasks"), data.tasks.map(t => [t.step + " - " + (t.result || ""), t.status]));
-  document.getElementById("dlq").innerHTML = data.dlq.length ? data.dlq.join("<br>") : '<p class="muted">Empty</p>';
+  document.getElementById("dlq").innerHTML = data.dlq.length ? data.dlq.map(escapeHtml).join("<br>") : '<p class="muted">Empty</p>';
   document.getElementById("events").textContent = data.events.map(e => e.event + " " + JSON.stringify(e.data)).join("\n");
 }
 function addStep() {
@@ -127,11 +132,12 @@ function addStep() {
   const deps = document.getElementById("dependsOn").value.split(",").map(x => x.trim()).filter(Boolean);
   const args = {};
   if (document.getElementById("killWorker").checked) args.kill_worker = true;
+  const retries = Math.max(0, Math.min(5, Number(document.getElementById("maxRetries").value) || 0));
   steps.push({
     name: name,
     task_type: document.getElementById("taskType").value,
     depends_on: deps,
-    max_retries: Number(document.getElementById("maxRetries").value),
+    max_retries: retries,
     retry_policy: "exponential",
     args: args
   });
@@ -142,6 +148,7 @@ function addStep() {
 }
 async function submitWorkflow() {
   if (!steps.length) addStep();
+  if (!steps.length) { document.getElementById("status").textContent = "Add at least one step"; return; }
   const payload = { name: document.getElementById("workflowName").value.trim() || "Workflow", steps: steps };
   document.getElementById("status").textContent = "Submitting...";
   let res = await fetch("/workflows", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });

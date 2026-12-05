@@ -44,6 +44,18 @@ class Orchestrator:
         return hashlib.sha256(text.encode()).hexdigest()[:16]
 
     def check_dag(self, steps):
+        if not steps:
+            raise ValueError("workflow needs at least one step")
+        for step in steps:
+            if not str(step.get("name", "")).strip():
+                raise ValueError("step name cannot be empty")
+            if step.get("task_type") not in HANDLERS:
+                raise ValueError("unknown task type")
+            max_retries = step.get("max_retries", 2)
+            if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0 or max_retries > 100:
+                raise ValueError("max_retries must be between 0 and 100")
+            if step.get("retry_policy", "exponential") not in {"none", "fixed", "exponential"}:
+                raise ValueError("unknown retry policy")
         names = [step["name"] for step in steps]
         if len(names) != len(set(names)):
             raise ValueError("duplicate step name")
@@ -69,6 +81,8 @@ class Orchestrator:
 
     def submit_workflow(self, name, steps, now=None):
         now = time.time() if now is None else now
+        if not str(name).strip():
+            raise ValueError("workflow name cannot be empty")
         self.check_dag(steps)
         self.workflow_count += 1
         workflow_id = "wf-" + str(self.workflow_count)
@@ -114,12 +128,19 @@ class Orchestrator:
         elif any(task.status == "DEAD_LETTER" for task in tasks):
             workflow.status = "FAILED"
 
-    def assign_next(self, worker_id, now=None):
+    def assign_next(self, worker_id, now=None, workflow_id=None):
         now = time.time() if now is None else now
         worker = self.workers[worker_id]
         if worker.status != "ACTIVE" or worker.active_task_id is not None or not self.ready_queue:
             return None
-        task_id = self.ready_queue.pop(0)
+        task_id = None
+        for queued_id in self.ready_queue:
+            if workflow_id is None or self.tasks[queued_id].workflow_id == workflow_id:
+                task_id = queued_id
+                break
+        if task_id is None:
+            return None
+        self.ready_queue.remove(task_id)
         task = self.tasks[task_id]
         move_task(task, "RUNNING")
         task.attempt_count += 1
@@ -160,8 +181,8 @@ class Orchestrator:
         worker.active_task_id = None
         task.assigned_worker_id = None
         policy = get_policy(task.retry_policy)
-        delay = policy.delay(task.attempt_count)
-        if delay is not None and task.attempt_count <= task.max_retries:
+        delay = policy.delay(task.execution_count)
+        if delay is not None and task.execution_count <= task.max_retries:
             move_task(task, "RETRYING")
             task.next_retry_at = now + delay
             self.delayed.append(task_id)
@@ -173,11 +194,13 @@ class Orchestrator:
         self.update_workflow_status(task.workflow_id)
         return True
 
-    def move_due_retries(self, now=None):
+    def move_due_retries(self, now=None, workflow_id=None):
         now = time.time() if now is None else now
         due = []
         for task_id in list(self.delayed):
             task = self.tasks[task_id]
+            if workflow_id is not None and task.workflow_id != workflow_id:
+                continue
             if task.next_retry_at is not None and task.next_retry_at <= now:
                 due.append(task_id)
                 self.delayed.remove(task_id)
@@ -204,40 +227,45 @@ class Orchestrator:
                 reaped.append(worker.worker_id)
         return reaped
 
-    def execute_next(self, worker_id, now=None):
+    def execute_next(self, worker_id, now=None, workflow_id=None):
         now = time.time() if now is None else now
-        task = self.assign_next(worker_id, now)
+        task = self.assign_next(worker_id, now, workflow_id)
         if task is None:
             return False
         args = dict(task.args)
-        args["attempt"] = task.attempt_count - 1
         if args.get("kill_worker") and task.attempt_count == 1:
             self.workers[worker_id].last_heartbeat = now - self.heartbeat_timeout - 1
             return True
-        handler = HANDLERS[task.task_type]
+        args["attempt"] = task.execution_count
+        task.execution_count += 1
         try:
+            handler = HANDLERS[task.task_type]
             result = handler(args)
             self.complete_task(task.task_id, worker_id, task.attempt_count, result)
         except Exception as error:
             self.fail_task(task.task_id, worker_id, task.attempt_count, error, now)
         return True
 
-    def run_until_done(self, now=None, limit=500):
+    def run_until_done(self, now=None, limit=500, workflow_id=None):
         now = time.time() if now is None else now
         steps = 0
         while steps < limit:
-            self.move_due_retries(now)
+            self.move_due_retries(now, workflow_id)
             self.reap_dead_workers(now)
             active = [w.worker_id for w in self.workers.values() if w.status == "ACTIVE"]
             did_work = False
             for worker_id in active:
-                if self.execute_next(worker_id, now):
+                if self.execute_next(worker_id, now, workflow_id):
                     did_work = True
                     steps += 1
             if did_work:
                 continue
-            if self.delayed:
-                now = min(self.tasks[task_id].next_retry_at for task_id in self.delayed)
+            delayed = [task_id for task_id in self.delayed if workflow_id is None or self.tasks[task_id].workflow_id == workflow_id]
+            if delayed:
+                now = min(self.tasks[task_id].next_retry_at for task_id in delayed)
+                for worker in self.workers.values():
+                    if worker.status == "ACTIVE" and worker.active_task_id is None:
+                        worker.last_heartbeat = now
                 continue
             break
         return now

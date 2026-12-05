@@ -30,6 +30,24 @@ def test_dag_cycle_rejected():
         pass
 
 
+def test_empty_workflow_rejected():
+    engine = make_engine()
+    try:
+        engine.submit_workflow("empty", [], now=0)
+        assert False
+    except ValueError:
+        pass
+
+
+def test_unknown_task_type_rejected():
+    engine = make_engine()
+    try:
+        engine.submit_workflow("bad", [{"name": "A", "task_type": "explode"}], now=0)
+        assert False
+    except ValueError:
+        pass
+
+
 def test_bad_state_transition_rejected():
     task = TaskExecution("task-1", "wf-1", "Fetch", "fetch", {}, "key")
     try:
@@ -102,6 +120,23 @@ def test_retry_and_dlq():
     assert engine.dead_letter_queue == [tasks["Broken"].task_id]
 
 
+def test_run_one_workflow_leaves_other_pending():
+    engine = make_engine()
+    first = engine.submit_workflow("first", [{"name": "A", "task_type": "fetch"}], now=0)
+    second = engine.submit_workflow("second", [{"name": "B", "task_type": "fetch"}], now=0)
+    engine.run_until_done(now=0, workflow_id=first)
+    assert engine.workflows[first].status == "COMPLETED"
+    assert engine.workflows[second].status == "RUNNING"
+
+
+def test_flaky_killed_worker_still_retries():
+    engine = make_engine()
+    workflow_id = engine.submit_workflow("flaky kill", [{"name": "Flaky", "task_type": "flaky", "args": {"kill_worker": True}}], now=0)
+    engine.run_until_done(now=0)
+    assert engine.workflows[workflow_id].status == "COMPLETED"
+    assert any(event["event"] == "TaskRetrying" for event in engine.bus.events)
+
+
 def test_many_workflows_no_duplicate_side_effects():
     engine = make_engine()
     workflow_ids = []
@@ -118,11 +153,15 @@ def test_many_workflows_no_duplicate_side_effects():
 
 if __name__ == "__main__":
     test_dag_cycle_rejected()
+    test_empty_workflow_rejected()
+    test_unknown_task_type_rejected()
     test_bad_state_transition_rejected()
     test_backoff_math()
     test_pipeline_completes_in_order()
     test_worker_death_reassigns_task()
     test_stale_worker_result_rejected()
     test_retry_and_dlq()
+    test_run_one_workflow_leaves_other_pending()
+    test_flaky_killed_worker_still_retries()
     test_many_workflows_no_duplicate_side_effects()
     print("all tests passed")

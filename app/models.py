@@ -20,6 +20,7 @@ class TaskExecution:
     depends_on: list = field(default_factory=list)
     status: str = "BLOCKED"
     attempt_count: int = 0
+    execution_count: int = 0
     assigned_worker_id: str = None
     lease_expires_at: float = None
     max_retries: int = 2
