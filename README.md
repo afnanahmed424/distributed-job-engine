@@ -14,6 +14,12 @@ Main parts:
 - Event bus for task and worker updates
 - SQLite store for processed keys and events
 
+## Requirements
+
+- Python 3.12 (the version used in the `Dockerfile`)
+- FastAPI and Uvicorn for the API and GUI, listed in `requirements.txt`
+
+
 Run the demo:
 
 ```bash
