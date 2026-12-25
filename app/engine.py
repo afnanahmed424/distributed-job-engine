@@ -44,11 +44,17 @@ class Orchestrator:
         return hashlib.sha256(text.encode()).hexdigest()[:16]
 
     def check_dag(self, steps):
-        if not steps:
+        if not steps or not isinstance(steps, (list, tuple)):
             raise ValueError("workflow needs at least one step")
         for step in steps:
-            if not str(step.get("name", "")).strip():
+            if not isinstance(step, dict):
+                raise ValueError("step must be a dictionary")
+            if not isinstance(step.get("name"), str) or not step["name"].strip():
                 raise ValueError("step name cannot be empty")
+            if not isinstance(step.get("depends_on", []), list):
+                raise ValueError("depends_on must be a list")
+            if not isinstance(step.get("args", {}), dict):
+                raise ValueError("args must be a dictionary")
             if step.get("task_type") not in HANDLERS:
                 raise ValueError("unknown task type")
             max_retries = step.get("max_retries", 2)
@@ -81,7 +87,7 @@ class Orchestrator:
 
     def submit_workflow(self, name, steps, now=None):
         now = time.time() if now is None else now
-        if not str(name).strip():
+        if not isinstance(name, str) or not name.strip():
             raise ValueError("workflow name cannot be empty")
         self.check_dag(steps)
         self.workflow_count += 1
