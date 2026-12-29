@@ -4,7 +4,7 @@ from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 
 from app.engine import Orchestrator
-from app.retry import ExponentialBackoffWithJitter
+from app.retry import ExponentialBackoffWithJitter, get_policy
 from app.state import move_task
 from app.models import TaskExecution
 
@@ -62,6 +62,12 @@ def test_backoff_math():
     assert policy.delay(1) == 2
     assert policy.delay(2) == 4
     assert policy.delay(3) == 8
+
+
+def test_retry_policy_selection():
+    assert get_policy("none").delay(1) is None
+    assert get_policy("fixed").delay(3) == 2
+    assert get_policy("exponential").delay(2) == 4
 
 
 def test_pipeline_completes_in_order():
@@ -157,6 +163,7 @@ if __name__ == "__main__":
     test_unknown_task_type_rejected()
     test_bad_state_transition_rejected()
     test_backoff_math()
+    test_retry_policy_selection()
     test_pipeline_completes_in_order()
     test_worker_death_reassigns_task()
     test_stale_worker_result_rejected()
